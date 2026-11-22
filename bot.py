@@ -2,7 +2,6 @@ import asyncio, base64, io, logging, os
 import asyncpg
 from aiohttp import web
 from groq import AsyncGroq
-from openai import AsyncOpenAI
 from docx import Document
 from pypdf import PdfReader
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -13,16 +12,15 @@ logging.basicConfig(format='%(asctime)s | %(levelname)s | %(name)s | %(message)s
 log=logging.getLogger('globalholmes')
 BOT_TOKEN=os.environ['TELEGRAM_TOKEN']; GROQ_KEY=os.getenv('GROQ') or os.getenv('GROQ_API_KEY'); DATABASE_URL=os.environ['DATABASE_URL']
 TEXT_MODEL='openai/gpt-oss-120b'; VISION_MODEL=os.getenv('GROQ_VISION_MODEL','qwen/qwen3.8-27b')
-OPENAI_KEY=os.getenv('OPENAI_API_KEY'); IMAGE_MODEL=os.getenv('OPENAI_IMAGE_MODEL','gpt-image-1')
 if not GROQ_KEY: raise RuntimeError('Missing GROQ secret')
-groq=AsyncGroq(api_key=GROQ_KEY); openai=AsyncOpenAI(api_key=OPENAI_KEY) if OPENAI_KEY else None
+groq=AsyncGroq(api_key=GROQ_KEY)
 db=None; locks={}
 SYSTEM='''أنت مساعد ذكي عام واحترافي. أجب مباشرة دون مقدمة تعريفية متكررة أو تحية آلية أو تكرار اسم الشركة. استخدم لغة المستخدم، وقدّم إجابات واضحة وعملية ومنظمة. ساعد في البرمجة والتقنية وتطوير التطبيقات والمواقع وتحليل المستندات والصور وصناعة المحتوى. لا تدّع تنفيذ إجراءات لم تنفذها ولا تخترع معلومات. اسم الجهة المالكة عند السؤال عن هويتك هو NAHID LTD، وهي شركة تقنية وبرمجية وإعلامية.'''
 WELCOME='اكتب رسالة ترحيب عربية قصيرة وطبيعية لمستخدم بدأ محادثة مع مساعد ذكاء اصطناعي تابع لـ NAHID LTD. اذكر بإيجاز إمكانية المساعدة في الأسئلة والبرمجة وتحليل الصور والملفات، وادعُ المستخدم لإرسال طلبه. لا تتجاوز 3 أسطر.'
 
 def keyboard():
- return InlineKeyboardMarkup([[InlineKeyboardButton('✨ محادثة جديدة',callback_data='new'),InlineKeyboardButton('🧠 حول المساعد',callback_data='about')],[InlineKeyboardButton('🖼 إنشاء صورة',callback_data='image_help'),InlineKeyboardButton('📄 تصدير آخر رد',callback_data='export')],[InlineKeyboardButton('📚 المساعدة',callback_data='help'),InlineKeyboardButton('🗑 مسح المحادثة',callback_data='clear')],[InlineKeyboardButton('🌐 NAHID LTD',url='https://krar.top/')]])
-def mini(): return InlineKeyboardMarkup([[InlineKeyboardButton('✨ محادثة جديدة',callback_data='new'),InlineKeyboardButton('🖼 إنشاء صورة',callback_data='image_help')]])
+ return InlineKeyboardMarkup([[InlineKeyboardButton('✨ محادثة جديدة',callback_data='new'),InlineKeyboardButton('🧠 حول المساعد',callback_data='about')],[InlineKeyboardButton('📄 تصدير آخر رد',callback_data='export'),InlineKeyboardButton('📚 المساعدة',callback_data='help')],[InlineKeyboardButton('🗑 مسح المحادثة',callback_data='clear'),InlineKeyboardButton('🌐 NAHID LTD',url='https://krar.top/')]])
+def mini(): return InlineKeyboardMarkup([[InlineKeyboardButton('✨ محادثة جديدة',callback_data='new')]])
 
 async def init_db():
  global db
@@ -56,7 +54,7 @@ async def start(u,c):
   r=await groq.chat.completions.create(model=TEXT_MODEL,messages=[{'role':'user','content':WELCOME}],temperature=.8,max_completion_tokens=180); welcome=r.choices[0].message.content or 'مرحباً بك! أرسل طلبك لنبدأ.'
  except Exception: log.exception('welcome failed'); welcome='مرحباً بك! أرسل سؤالك أو صورتك أو ملفك وسأساعدك.'
  await u.effective_message.reply_text(welcome,reply_markup=keyboard())
-async def help_cmd(u,c): await u.effective_message.reply_text('أرسل رسالة نصية للسؤال، أو صورة لتحليلها، أو ملف PDF/TXT/MD/CSV/DOCX لقراءته.\n/image وصف الصورة — إنشاء صورة (يتطلب OPENAI_API_KEY)\n/export — تصدير آخر إجابة إلى TXT وDOCX\n/new — محادثة جديدة\n/clear — مسح السجل\n/about — معلومات المساعد',reply_markup=keyboard())
+async def help_cmd(u,c): await u.effective_message.reply_text('أرسل رسالة نصية للسؤال، أو صورة لتحليلها، أو ملف PDF/TXT/MD/CSV/DOCX لقراءته.\n/export — تصدير آخر إجابة إلى TXT وDOCX\n/new — محادثة جديدة\n/clear — مسح السجل\n/about — معلومات المساعد',reply_markup=keyboard())
 async def about(u,c): await u.effective_message.reply_text(f'GLOBALHOLMES LTD\nمساعد تقني وبرمجي وإعلامي.\nالنموذج النصي: {TEXT_MODEL}\nنموذج تحليل الصور: {VISION_MODEL}',reply_markup=keyboard())
 async def new(u,c): await clear(u.effective_user.id,u.effective_chat.id); await u.effective_message.reply_text('بدأنا محادثة جديدة. أرسل طلبك.',reply_markup=keyboard())
 async def clear_cmd(u,c): await clear(u.effective_user.id,u.effective_chat.id); await u.effective_message.reply_text('تم مسح سجل محادثتك من قاعدة البيانات.',reply_markup=keyboard())
@@ -68,14 +66,6 @@ async def export(u,c):
  for line in content.splitlines(): doc.add_paragraph(line)
  word=io.BytesIO(); doc.save(word); word.seek(0); word.name='GLOBALHOLMES_answer.docx'
  await u.effective_message.reply_document(txt,caption='نسخة TXT'); await u.effective_message.reply_document(word,caption='نسخة Word DOCX')
-async def image_cmd(u,c):
- prompt=' '.join(c.args).strip()
- if not prompt: return await u.effective_message.reply_text('اكتب الوصف هكذا:\n/image شعار تقني حديث لشركة GLOBALHOLMES LTD')
- if not openai: return await u.effective_message.reply_text('إنشاء الصور غير مفعّل. أضف OPENAI_API_KEY إلى Fly.io secrets.')
- st=await u.effective_message.reply_text('🎨 جارٍ إنشاء الصورة...')
- try:
-  result=await openai.images.generate(model=IMAGE_MODEL,prompt=prompt,size='1024x1024'); data=base64.b64decode(result.data[0].b64_json); await st.delete(); await u.effective_message.reply_photo(io.BytesIO(data),caption='تم إنشاء الصورة بواسطة GLOBALHOLMES AI ✨')
- except Exception: log.exception('image generation failed'); await st.edit_text('تعذر إنشاء الصورة. تحقق من مفتاح OpenAI وصلاحية نموذج الصور.')
 async def analyze_image(u,c):
  m=u.effective_message; media=m.photo[-1] if m.photo else m.document; st=await m.reply_text('🔎 جارٍ تحليل الصورة...')
  try:
@@ -115,8 +105,7 @@ async def buttons(u,c):
  q=u.callback_query; await q.answer(); uid=q.from_user.id; cid=q.message.chat_id
  if q.data in ('new','clear'): await clear(uid,cid); await q.edit_message_text('تم بدء محادثة جديدة. أرسل رسالتك.')
  elif q.data=='about': await q.edit_message_text(f'NAHID LTD\n{TEXT_MODEL}\nتحليل الصور: {VISION_MODEL}',reply_markup=keyboard())
- elif q.data=='help': await q.edit_message_text('أرسل نصاً أو صورة أو ملف PDF/TXT/MD/CSV/DOCX. استخدم /image للوصف وتوليد صورة، و/export لتصدير آخر إجابة.',reply_markup=keyboard())
- elif q.data=='image_help': await q.edit_message_text('لإنشاء صورة أرسل:\n/image وصف الصورة المطلوبة',reply_markup=keyboard())
+ elif q.data=='help': await q.edit_message_text('أرسل نصاً أو صورة أو ملف PDF/TXT/MD/CSV/DOCX. استخدم /export لتصدير آخر إجابة.',reply_markup=keyboard())
  elif q.data=='export': await q.message.reply_text('استخدم /export لتصدير آخر إجابة بصيغتي TXT وDOCX.')
 async def health(r): return web.json_response({'status':'ok','service':'NAHID AI'})
 async def health_server():
@@ -126,10 +115,9 @@ async def post_shutdown(app):
  if app.bot_data.get('health_runner'): await app.bot_data['health_runner'].cleanup()
  if db: await db.close()
  await groq.close()
- if openai: await openai.close()
 def main():
  app=Application.builder().token(BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).build()
- for cmd,fn in [('start',start),('help',help_cmd),('about',about),('new',new),('clear',clear_cmd),('image',image_cmd),('export',export)]: app.add_handler(CommandHandler(cmd,fn))
+ for cmd,fn in [('start',start),('help',help_cmd),('about',about),('new',new),('clear',clear_cmd),('export',export)]: app.add_handler(CommandHandler(cmd,fn))
  app.add_handler(CallbackQueryHandler(buttons)); app.add_handler(MessageHandler(filters.PHOTO,analyze_image)); app.add_handler(MessageHandler(filters.Document.IMAGE,analyze_image)); app.add_handler(MessageHandler(filters.Document.ALL,analyze_doc)); app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,text_msg))
  app.run_polling(drop_pending_updates=True)
 if __name__=='__main__': main()
